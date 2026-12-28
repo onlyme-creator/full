@@ -2,22 +2,22 @@ name: Update IPTV Playlist & EPG
 
 on:
   schedule:
-    # Quick refresh every 2 hours: playlist only (keeps token links fresh)
-    - cron: "15 */2 * * *"
-    # Full build once a day: playlist + EPG
-    - cron: "0 6 * * *"
+    - cron: "0 6 * * *"        # every day at 06:00 UTC
+  workflow_dispatch:            # manual "Run workflow" button
+  push:                         # rebuild automatically when you edit these files
+    paths:
+      - my_channels
+      - merge.py
+      - local_streams.m3u
 
-  # Run manually from the Actions tab
-  workflow_dispatch:
-
-# Never run two builds at once
 concurrency:
-  group: update-iptv
+  group: iptv-update
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
 
@@ -33,22 +33,14 @@ jobs:
       - name: Install dependencies
         run: pip install requests
 
-      # The 06:00 UTC schedule and manual runs do a FULL build (playlist + EPG).
-      # Every other scheduled run only refreshes the playlist.
-      - name: Run merge.py
-        run: |
-          if [ "${{ github.event.schedule }}" = "15 */2 * * *" ]; then
-            python merge.py --playlist-only
-          else
-            python merge.py
-          fi
+      - name: Build playlist and EPG
+        run: python merge.py
 
-      - name: Commit and push updated files
+      - name: Commit and push results
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add playlist.m3u epg.xml
-          # Only commit if something actually changed
-          git diff --cached --quiet || git commit -m "Auto-update playlist and EPG [skip ci]"
-          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git add playlist.m3u epg.xml report.txt
+          git diff --cached --quiet || git commit -m "Auto-update playlist, EPG and report"
+          git pull --rebase
           git push
