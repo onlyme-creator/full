@@ -1,282 +1,174 @@
 #!/usr/bin/env python3
 """
-merge.py — IPTV Playlist & EPG Builder
-Reads 'my_channels' (your custom #EXTINF lines), fetches third-party M3U
-sources to find matching stream URLs, then writes playlist.m3u and epg.xml.
+merge.py — IPTV Playlist & EPG builder (runs on GitHub Actions)
 
-Sources span two repositories:
-  • BuddyChewChew/full         — original sources
-  • onlyme-creator/myt1        — second personal repo (extra channels)
-
-Passthrough sources are written directly into the playlist as-is (live events).
-
-Alternates ([ALT_CHANNELS] in my_channels): a second stream for a channel you
-already have, taken from ALT_SOURCE (doms9). Their #EXTVLCOPT header lines
-(user-agent / referrer) are kept, and their token URLs are fetched fresh on
-every run, which is why the playlist-only mode below is meant to run often.
-
-Usage:
-  python merge.py                  full build  (playlist.m3u + epg.xml)
-  python merge.py --playlist-only  quick build (playlist.m3u only, epg.xml untouched)
+Inputs  : my_channels        (your #EXTINF lines only)
+          local_streams.m3u  (hand-kept streams that live in THIS repo)
+          remote M3U / XML sources listed below
+Outputs : playlist.m3u, epg.xml, report.txt
 """
 
+import concurrent.futures as cf
+import datetime
+import gzip
+import io
 import os
 import re
 import sys
-import gzip
-import io
+import xml.etree.ElementTree as ET
+
 import requests
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1.  SOURCE LISTS  ← paste / edit your URLs here
+# 1.  SOURCES  ← paste / edit URLs here (one per line, keep the trailing comma)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Standard M3U / M3U8 sources (fixed/permanent channels)
+# Remote M3U sources. Earlier in the list = higher priority.
 M3U_SOURCES = [
-    # ── BuddyChewChew/full (original) ────────────────────────────────────────
     "https://raw.githubusercontent.com/BuddyChewChew/tcl-playlist-generator/refs/heads/main/tcl.m3u8",
     "https://raw.githubusercontent.com/BuddyChewChew/plex-alt-fast-channels/refs/heads/main/playlists/plex_us.m3u",
     "https://raw.githubusercontent.com/BuddyChewChew/My-Streams/refs/heads/main/tv.m3u",
     "https://raw.githubusercontent.com/BuddyChewChew/samsungtvplus/refs/heads/main/output/samsung_tvplus.m3u",
     "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_us.m3u",
-
-    # ── onlyme-creator/myt1 (second personal repo) ───────────────────────────
+    # your restored myt1 repo (kept last so the sources above win ties)
     "https://raw.githubusercontent.com/onlyme-creator/myt1/refs/heads/main/playlist.m3u",
-
-    # ← Add more M3U/M3U8 source URLs here, one per line (keep trailing comma)
+    # ← add more M3U/M3U8 source URLs here
 ]
 
-# Live-events / sports sources — used as LOOKUP only (not passthrough)
-M3U8_LIVE_SOURCES = [
-    # ← Add lookup-only live sources here if needed
+# Files inside THIS repo that hold streams (replaces the deleted myt1 repo).
+# Searched FIRST, so anything you put here wins over the remote sources.
+LOCAL_M3U_FILES = [
+    "local_streams.m3u",
 ]
 
-# Passthrough sources — written DIRECTLY into playlist.m3u as-is every run.
-# Do NOT add these channels to my_channels. The content updates automatically.
+# Live-event playlists copied into playlist.m3u exactly as they are.
 PASSTHROUGH_SOURCES = [
-    # ← Add passthrough live-event sources here when ready
+    # ← add live-event source URLs here when you find a good one
 ]
 
-# Alternate-stream source. Entries listed under [ALT_CHANNELS] in my_channels
-# are pulled from here WITH their #EXTVLCOPT header lines and labelled "(Alt)".
-ALT_SOURCE = "https://raw.githubusercontent.com/doms9/iptv/refs/heads/default/M3U8/TV.m3u8"
-ALT_LABEL  = "(Alt)"
-
-# Live events from doms9, filtered to the sports below. Headers (#EXTVLCOPT) are
-# kept and the list is rebuilt on every run (event links expire fast).
-LIVE_EVENTS_SOURCE = "https://raw.githubusercontent.com/doms9/iptv/refs/heads/default/M3U8/events.m3u8"
-
-# An event is kept if its tvg-id is in LIVE_EVENT_IDS, OR the [tag] at the start
-# of its name contains one of LIVE_EVENT_KEYWORDS (case-insensitive).
-# Remove a word/id to drop that sport; add one to include more.
-LIVE_EVENT_IDS = {
-    "NFL.Dummy.us",              # American football
-    "Football.Dummy.us",         # NFL Network / RedZone entries
-    "NBA.Basketball.Dummy.us",   # basketball
-    "MLB.Baseball.Dummy.us",     # baseball
-    "Baseball.Dummy.us",
-}
-LIVE_EVENT_KEYWORDS = [
-    "american football", "nfl", "ncaaf", "college football",
-    "basketball", "nba", "wnba", "ncaab",
-    "baseball", "mlb",
-    "tennis", "atp", "wta", "us open", "wimbledon", "roland garros",
-    "australian open", "davis cup", "grand slam",
-    "boxing", "boxeo", "pbc", "top rank", "golden boy", "matchroom",
-]
-
-# EPG / XML sources  (plain .xml  OR  gzip-compressed .xml.gz are both fine)
+# Remote EPG sources (.xml or .xml.gz). Only your channels are kept.
 XML_SOURCES = [
-    # ── BuddyChewChew/full (original) ────────────────────────────────────────
     "https://raw.githubusercontent.com/doms9/iptv/refs/heads/default/M3U8/TV.xml",
     "https://github.com/matthuisman/i.mjh.nz/raw/master/Plex/us.xml.gz",
     "https://raw.githubusercontent.com/BuddyChewChew/tcl-playlist-generator/refs/heads/main/tcl_epg.xml",
     "https://raw.githubusercontent.com/BuddyChewChew/samsungtvplus/refs/heads/main/output/samsung_tvplus.xml",
     "https://github.com/matthuisman/i.mjh.nz/raw/master/PlutoTV/us.xml.gz",
     "https://epgshare01.online/epgshare01/epg_ripper_DUMMY_CHANNELS.xml.gz",
-
-    # ── onlyme-creator/myt1 (second personal repo) ───────────────────────────
+    # These cover the *.us2 / *.us_locals1 ids that shrunk_epg.xml used to carry:
+    "https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz",
+    "https://epgshare01.online/epgshare01/epg_ripper_US_LOCALS1.xml.gz",
+    # your restored myt1 repo's guide
     "https://raw.githubusercontent.com/onlyme-creator/myt1/refs/heads/main/shrunk_epg.xml",
-
-    # ← Add more XML/XML.GZ EPG source URLs here
+    # ← add more EPG source URLs here
 ]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 2.  SETTINGS
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The script uses whichever of these exists in the repo
-MY_CHANNEL_FILE_CANDIDATES = ["my_channels", "my_channels.txt"]
+MY_CHANNELS_FILE = "my_channels"
 OUTPUT_PLAYLIST  = "playlist.m3u"
 OUTPUT_EPG       = "epg.xml"
-REQUEST_TIMEOUT  = 30
+OUTPUT_REPORT    = "report.txt"
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    )
-}
+# Only these two categories appear in the finished playlist.
+TV_GROUP         = "TV"
+LIVE_GROUP       = "Live Events"
+
+REQUEST_TIMEOUT  = 60
+# Report-only: dead streams are listed in report.txt, never removed.
+CHECK_STREAMS    = os.environ.get("CHECK_STREAMS", "1") == "1"
+# Safety net: if fewer than this share of your channels resolve, the run stops
+# and your last good playlist.m3u / epg.xml stay untouched.
+MIN_MATCH_RATIO  = 0.5
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+
+SOURCE_LOG = []   # (kind, url, status) for report.txt
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 3.  HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
-def fetch_text(url: str) -> str:
-    """Download a URL and return its text content (handles .gz transparently)."""
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
-        r.raise_for_status()
-        if url.endswith(".gz"):
-            with gzip.open(io.BytesIO(r.content)) as f:
-                return f.read().decode("utf-8", errors="replace")
-        return r.text
-    except Exception as exc:
-        print(f"  [WARN] Could not fetch {url}: {exc}")
-        return ""
+def fetch_bytes(url, kind):
+    last = ""
+    for _ in range(2):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+            r.raise_for_status()
+            data = r.content
+            if url.endswith(".gz") or data[:2] == b"\x1f\x8b":
+                data = gzip.decompress(data)
+            SOURCE_LOG.append((kind, url, "OK"))
+            return data
+        except Exception as exc:
+            last = f"{type(exc).__name__}: {str(exc)[:80]}"
+    print(f"  [WARN] {url} -> {last}")
+    SOURCE_LOG.append((kind, url, f"FAILED ({last})"))
+    return None
 
 
-def normalise(name: str) -> str:
-    """Lower-case and strip all non-alphanumeric chars for fuzzy matching."""
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+def fetch_text(url, kind):
+    data = fetch_bytes(url, kind)
+    return data.decode("utf-8", errors="replace") if data is not None else ""
 
 
-def extract_attr(line: str, attr: str) -> str:
-    """Pull a quoted attribute value from an #EXTINF line."""
-    m = re.search(rf'{attr}="([^"]*)"', line)
+# Programmes that ended more than a day ago are useless; skipping them also
+# stops an out-of-date guide source from padding epg.xml.
+CUTOFF = (datetime.datetime.now(datetime.timezone.utc)
+          - datetime.timedelta(hours=24)).strftime("%Y%m%d%H%M%S")
+
+
+def already_over(stop):
+    return bool(stop) and stop[:14] < CUTOFF
+
+
+def normalise(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def attr(line, name):
+    m = re.search(rf'{name}="([^"]*)"', line)
     return m.group(1) if m else ""
 
 
+def display_name(line):
+    return line.rsplit(",", 1)[-1].strip() if "," in line else ""
+
+def set_group(extinf, group):
+    if 'group-title="' in extinf:
+        return re.sub(r'group-title="[^"]*"', f'group-title="{group}"', extinf, count=1)
+    return re.sub(r"^(#EXTINF:\S+)", rf'\g<1> group-title="{group}"', extinf, count=1)
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 4.  LOAD CHANNELS from my_channels
+# 4.  my_channels
 # ─────────────────────────────────────────────────────────────────────────────
 
-def find_channels_file() -> str:
-    for cand in MY_CHANNEL_FILE_CANDIDATES:
-        if os.path.exists(cand):
-            return cand
-    sys.exit(f"[ERROR] None of {MY_CHANNEL_FILE_CANDIDATES} found in {os.getcwd()}")
-
-
-def load_alt_ids(path: str) -> list:
-    """Read the [ALT_CHANNELS] section: one doms9 tvg-id per line ('#' = comment)."""
-    ids, in_alt = [], False
+def load_my_channels(path):
+    channels, seen = [], set()
     with open(path, encoding="utf-8") as fh:
         for raw in fh:
             line = raw.strip()
-            if line.startswith("[") and "]" in line:
-                in_alt = line.upper().startswith("[ALT_CHANNELS]")
-                continue
-            if in_alt and line and not line.startswith("#"):
-                ident = line.split("|")[0].strip()
-                if ident and ident not in ids:
-                    ids.append(ident)
-    print(f"[INFO] {len(ids)} alternate channel ids requested")
-    return ids
-
-
-def load_my_channels(path: str) -> list:
-    channels  = []
-    seen_keys = set()
-
-    with open(path, encoding="utf-8") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            if line.startswith("[") and line.endswith("]"):
-                continue
-            if line.startswith("http"):
-                continue
             if not line.startswith("#EXTINF"):
                 continue
-
-            tvg_id   = extract_attr(line, "tvg-id")
-            tvg_name = extract_attr(line, "tvg-name")
-
-            channel_name = line.rsplit(",", 1)[-1].strip() if "," in line else tvg_name
-            match_name   = tvg_name if tvg_name else channel_name
-
-            key = (tvg_id, normalise(match_name))
-            if key in seen_keys:
+            tvg_id = attr(line, "tvg-id")
+            name   = display_name(line)
+            match  = attr(line, "tvg-name") or name
+            key = (tvg_id, normalise(match), normalise(name))
+            if key in seen:
                 continue
-            seen_keys.add(key)
-
-            channels.append({
-                "extinf":     line,
-                "name":       channel_name,
-                "match_name": match_name,
-                "norm_name":  normalise(match_name),
-                "tvg_id":     tvg_id,
-            })
-
-    print(f"[INFO] Loaded {len(channels)} unique channels from '{path}'")
+            seen.add(key)
+            channels.append({"extinf": line, "name": name,
+                             "norm_name": normalise(match), "tvg_id": tvg_id})
+    print(f"[INFO] {len(channels)} channels loaded from '{path}'")
     return channels
 
-
 # ─────────────────────────────────────────────────────────────────────────────
-# 5.  BUILD STREAM LOOKUP from all M3U sources
-# ─────────────────────────────────────────────────────────────────────────────
-
-def build_stream_lookup(sources: list) -> tuple[dict, dict]:
-    name_to_url: dict[str, str] = {}
-    id_to_url:   dict[str, str] = {}
-
-    for url in sources:
-        print(f"[INFO] Fetching M3U: {url}")
-        text = fetch_text(url)
-        if not text:
-            continue
-
-        lines = text.splitlines()
-        i = 0
-        while i < len(lines):
-            raw = lines[i].strip()
-            if raw.startswith("#EXTINF"):
-                stream_url = ""
-                j = i + 1
-                while j < len(lines):
-                    candidate = lines[j].strip()
-                    if candidate and not candidate.startswith("#"):
-                        stream_url = candidate
-                        break
-                    j += 1
-
-                if stream_url:
-                    src_id      = extract_attr(raw, "tvg-id")
-                    src_name    = extract_attr(raw, "tvg-name")
-                    src_display = raw.rsplit(",", 1)[-1].strip() if "," in raw else ""
-                    norm_src    = normalise(src_name or src_display)
-
-                    if norm_src and norm_src not in name_to_url:
-                        name_to_url[norm_src] = stream_url
-                    if src_id and src_id not in id_to_url:
-                        id_to_url[src_id] = stream_url
-
-                i = j + 1
-            else:
-                i += 1
-
-    print(
-        f"[INFO] Stream lookup built — "
-        f"{len(id_to_url)} by tvg-id, {len(name_to_url)} by name"
-    )
-    return name_to_url, id_to_url
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 5b. ALTERNATES — header-preserving lookup from ALT_SOURCE, keyed by tvg-id
+# 5.  Stream lookup (local files first, then remote sources in order)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_alt_lookup(url: str) -> dict:
-    """tvg-id -> {"extinf": str, "opts": [#EXTVLCOPT/#EXTHTTP lines], "url": str}"""
-    print(f"[INFO] Fetching alternates: {url}")
-    text = fetch_text(url)
-    alts: dict = {}
-    if not text:
-        return alts
-
+def index_m3u(text, id_map, name_map):
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -284,299 +176,188 @@ def build_alt_lookup(url: str) -> dict:
         if not raw.startswith("#EXTINF"):
             i += 1
             continue
-        opts, stream_url, j = [], "", i + 1
+        j = i + 1
+        url = ""
         while j < len(lines):
-            cand = lines[j].strip()
-            if cand.startswith("#EXTINF"):
-                break
-            if cand.startswith("#EXTVLCOPT") or cand.startswith("#EXTHTTP"):
-                opts.append(cand)
-            elif cand and not cand.startswith("#"):
-                stream_url = cand
+            c = lines[j].strip()
+            if c and not c.startswith("#"):
+                url = c
                 break
             j += 1
-        tid = extract_attr(raw, "tvg-id")
-        if stream_url and tid and tid not in alts:
-            alts[tid] = {"extinf": raw, "opts": opts, "url": stream_url}
-        i = j + 1 if stream_url else j
-
-    print(f"[INFO] Alternates lookup built — {len(alts)} channels")
-    return alts
-
-
-def alt_extinf(extinf: str) -> str:
-    """Label the display name '(Alt)' and drop tvg-chno so numbering never clashes."""
-    extinf = re.sub(r'\s*tvg-chno="[^"]*"', "", extinf)
-    head, _, name = extinf.rpartition(",")
-    return f"{head},{name.strip()} {ALT_LABEL}"
+        if url:
+            tid = attr(raw, "tvg-id")
+            nm  = normalise(attr(raw, "tvg-name") or display_name(raw))
+            if tid and tid not in id_map:
+                id_map[tid] = url
+            if nm and nm not in name_map:
+                name_map[nm] = url
+        i = j + 1
 
 
-# ─────────────────────────────────────────────────────────────────────────────
-# 5c. LIVE EVENTS — filtered by sport, headers kept
-# ─────────────────────────────────────────────────────────────────────────────
-
-def build_live_events(url: str) -> list:
-    """Return filtered event blocks: each is a list of lines (EXTINF, opts, URL)."""
-    print(f"[INFO] Fetching live events: {url}")
-    text = fetch_text(url)
-    blocks, total = [], 0
-    if not text:
-        return blocks
-
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        raw = lines[i].strip()
-        if not raw.startswith("#EXTINF"):
-            i += 1
-            continue
-        block, stream_url, j = [raw], "", i + 1
-        while j < len(lines):
-            cand = lines[j].strip()
-            if cand.startswith("#EXTINF"):
-                break
-            if cand.startswith("#"):
-                block.append(cand)
-            elif cand:
-                block.append(cand)
-                stream_url = cand
-                break
-            j += 1
-        i = j + 1 if stream_url else j
-        if not stream_url:
-            continue
-        total += 1
-
-        tid  = extract_attr(raw, "tvg-id")
-        name = extract_attr(raw, "tvg-name") or raw.rsplit(",", 1)[-1]
-        m    = re.match(r"\s*\[([^\]]*)\]", name)
-        tag  = (m.group(1) if m else "").lower()
-        if tid in LIVE_EVENT_IDS or any(k in tag for k in LIVE_EVENT_KEYWORDS):
-            blocks.append(block)
-
-    print(f"[INFO] Live events: kept {len(blocks)} of {total}")
-    return blocks
-
+def build_lookup():
+    id_map, name_map = {}, {}
+    for path in LOCAL_M3U_FILES:
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                index_m3u(fh.read(), id_map, name_map)
+            SOURCE_LOG.append(("M3U (local)", path, "OK"))
+            print(f"[INFO] local file: {path}")
+        else:
+            SOURCE_LOG.append(("M3U (local)", path, "MISSING"))
+            print(f"  [WARN] local file not found: {path}")
+    for url in M3U_SOURCES:
+        print(f"[INFO] M3U: {url}")
+        index_m3u(fetch_text(url, "M3U"), id_map, name_map)
+    print(f"[INFO] lookup: {len(id_map)} ids, {len(name_map)} names")
+    return id_map, name_map
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6.  WRITE playlist.m3u
-#     Part A — matched permanent channels from my_channels
-#     Part B — passthrough live events appended directly
+# 6.  Resolve + check streams
 # ─────────────────────────────────────────────────────────────────────────────
 
-def write_playlist(
-    channels: list,
-    name_lookup: dict,
-    id_lookup: dict,
-    passthrough_sources: list,
-    out_path: str,
-    alt_ids: list = (),
-    alt_lookup: dict = None,
-    live_events: list = (),
-) -> set:
-    """Returns the set of tvg-ids present in the written playlist."""
-    matched   = 0
-    unmatched = []
-    written_ids: set = set()
+def resolve(channels, id_map, name_map):
+    resolved, unmatched = [], []
+    for ch in channels:
+        url = id_map.get(ch["tvg_id"], "")
+        # ".alt" channels must come from their own id, never the name fallback,
+        # otherwise they would just duplicate the main stream.
+        if not url and not ch["tvg_id"].endswith(".alt"):
+            url = name_map.get(ch["norm_name"], "")
+        if url:
+            resolved.append((ch, url))
+        else:
+            unmatched.append(ch["name"])
+    return resolved, unmatched
 
+
+def check_stream(url):
+    try:
+        with requests.get(url, headers=HEADERS, timeout=(6, 8), stream=True) as r:
+            if r.status_code >= 400:
+                return f"HTTP {r.status_code}"
+            if not next(r.iter_content(1024), b""):
+                return "empty response"
+        return "ok"
+    except Exception as exc:
+        return type(exc).__name__
+
+
+def check_all(resolved):
+    print(f"[INFO] checking {len(resolved)} streams (report only)...")
+    with cf.ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(lambda cu: check_stream(cu[1]), resolved))
+    return [(ch["name"], url, res) for (ch, url), res in zip(resolved, results) if res != "ok"]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7.  playlist.m3u
+# ─────────────────────────────────────────────────────────────────────────────
+
+def write_playlist(resolved, out_path):
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    header = "#EXTM3U"
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        header += f' x-tvg-url="https://{owner.lower()}.github.io/{name}/epg.xml"'
+    live = 0
     with open(out_path, "w", encoding="utf-8") as fh:
-        fh.write("#EXTM3U\n")
-
-        # ── Part A: permanent channels ────────────────────────────────────────
-        for ch in channels:
-            stream = id_lookup.get(ch["tvg_id"], "")
-            if not stream:
-                stream = name_lookup.get(ch["norm_name"], "")
-
-            if stream:
-                fh.write(ch["extinf"] + "\n")
-                fh.write(stream + "\n")
-                matched += 1
-                if ch["tvg_id"]:
-                    written_ids.add(ch["tvg_id"])
-            else:
-                unmatched.append(ch["name"])
-
-        # ── Part A2: alternates (with their header lines) ─────────────────────
-        alt_written, alt_missing = 0, []
-        for tid in alt_ids:
-            a = (alt_lookup or {}).get(tid)
-            if not a:
-                alt_missing.append(tid)
-                continue
-            fh.write(alt_extinf(a["extinf"]) + "\n")
-            for opt in a["opts"]:
-                fh.write(opt + "\n")
-            fh.write(a["url"] + "\n")
-            alt_written += 1
-            written_ids.add(tid)
-
-        # ── Part A3: filtered live events from LIVE_EVENTS_SOURCE ─────────────
-        for block in live_events:
-            for line in block:
-                fh.write(line + "\n")
-
-        # ── Part B: passthrough live events ───────────────────────────────────
-        total_passthrough = len(live_events)
-        for url in passthrough_sources:
-            print(f"[INFO] Passthrough: {url}")
-            text = fetch_text(url)
-            if not text:
-                continue
-
-            count = 0
-            lines = text.splitlines()
-            i = 0
-            while i < len(lines):
-                line = lines[i].strip()
-
-                # Skip the #EXTM3U header line — we already wrote our own
-                if line.startswith("#EXTM3U"):
-                    i += 1
+        fh.write(header + "\n")
+        for ch, url in resolved:
+            is_live = attr(ch["extinf"], "group-title").strip().lower() == LIVE_GROUP.lower()
+            line = set_group(ch["extinf"], LIVE_GROUP if is_live else TV_GROUP)
+            fh.write(line + "\n" + url + "\n")
+        for src in PASSTHROUGH_SOURCES:
+            print(f"[INFO] passthrough: {src}")
+            for line in fetch_text(src, "Passthrough").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#EXTM3U"):
                     continue
-
-                # Write every line as-is (EXTINF, EXTVLCOPT, stream URL, blank)
-                fh.write(line + "\n")
-
                 if line.startswith("#EXTINF"):
-                    count += 1
-
-                i += 1
-
-            print(f"  → {count} live event entries written from passthrough")
-            total_passthrough += count
-
-    print(
-        f"[INFO] playlist.m3u → {matched} permanent + {alt_written} alternates "
-        f"+ {total_passthrough} live event entries"
-    )
-    if alt_missing:
-        print(f"[WARN] {len(alt_missing)} alternates not found in ALT_SOURCE: {', '.join(alt_missing)}")
-    if unmatched:
-        print(f"[WARN] {len(unmatched)} permanent channels had no stream match:")
-        for n in unmatched:
-            print(f"         • {n}")
-    return written_ids
-
+                    line = set_group(line, LIVE_GROUP)
+                    live += 1
+                fh.write(line + "\n")
+    print(f"[INFO] {out_path}: {len(resolved)} channels + {live} live entries")
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 7.  WRITE epg.xml
+# 8.  epg.xml  (proper XML parsing, de-duplicated)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def write_epg(channels: list, xml_sources: list, out_path: str, extra_ids=()):
-    wanted_ids = {ch["tvg_id"] for ch in channels if ch["tvg_id"]} | set(extra_ids)
-    print(f"[INFO] EPG: looking for {len(wanted_ids)} unique tvg-ids")
-
-    collected_channels:   list[str] = []
-    collected_programmes: list[str] = []
-    seen_channel_ids:     set[str]  = set()
-    seen_programmes:      set[tuple] = set()
-
-    channel_re = re.compile(
-        r'<channel\s[^>]*id="([^"]*)"[^>]*/?\s*>(?:.*?</channel>)?',
-        re.DOTALL
-    )
-    programme_re = re.compile(
-        r'<programme\b[^>]*channel="([^"]*)"[^>]*/?>(?:.*?</programme>)?',
-        re.DOTALL
-    )
-
-    for url in xml_sources:
-        print(f"[INFO] Fetching XML: {url}")
-        text = fetch_text(url)
-        if not text:
+def write_epg(channels, out_path):
+    wanted = {c["tvg_id"] for c in channels if c["tvg_id"]}
+    chans, progs, seen, have = {}, [], set(), set()
+    for url in XML_SOURCES:
+        print(f"[INFO] EPG: {url}")
+        data = fetch_bytes(url, "EPG")
+        if data is None:
             continue
-
-        for m in channel_re.finditer(text):
-            cid  = m.group(1)
-            blob = m.group(0)
-            if cid in wanted_ids and cid not in seen_channel_ids:
-                collected_channels.append(blob)
-                seen_channel_ids.add(cid)
-
-        for m in programme_re.finditer(text):
-            if m.group(1) in wanted_ids:
-                st = re.search(r'start="([^"]*)"', m.group(0))
-                key = (m.group(1), st.group(1) if st else m.group(0))
-                if key in seen_programmes:
-                    continue          # same show already supplied by an earlier source
-                seen_programmes.add(key)
-                collected_programmes.append(m.group(0))
-
-    print(
-        f"[INFO] EPG: collected {len(collected_channels)} channel entries, "
-        f"{len(collected_programmes)} programme entries"
-    )
-
-    no_guide = sorted(wanted_ids - {m.group(1) for b in collected_channels
-                                    for m in [re.search(r'id="([^"]*)"', b)] if m})
-    if no_guide:
-        print(f"[WARN] {len(no_guide)} playlist tvg-ids have no guide data in any EPG source:")
-        for cid in no_guide:
-            print(f"         • {cid}")
-
+        try:
+            for _, el in ET.iterparse(io.BytesIO(data), events=("end",)):
+                if el.tag == "channel":
+                    cid = el.get("id", "")
+                    if cid in wanted and cid not in chans:
+                        chans[cid] = ET.tostring(el, encoding="unicode").strip()
+                    el.clear()
+                elif el.tag == "programme":
+                    cid = el.get("channel", "")
+                    if cid in wanted and not already_over(el.get("stop", "")):
+                        key = (cid, el.get("start"), el.get("stop"))
+                        if key not in seen:
+                            seen.add(key)
+                            have.add(cid)
+                            progs.append(ET.tostring(el, encoding="unicode").strip())
+                    el.clear()
+        except ET.ParseError as exc:
+            print(f"  [WARN] XML parse problem in {url}: {exc}")
     with open(out_path, "w", encoding="utf-8") as fh:
-        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n')
-        fh.write('<tv generator-info-name="merge.py">\n\n')
-        for block in collected_channels:
-            fh.write(block.strip() + "\n")
-        fh.write("\n")
-        for block in collected_programmes:
-            fh.write(block.strip() + "\n")
-        fh.write("\n</tv>\n")
-
-    print(f"[INFO] epg.xml written → {out_path}")
-
+        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="merge.py">\n')
+        fh.write("\n".join(chans.values()) + "\n")
+        fh.write("\n".join(progs) + "\n</tv>\n")
+    no_epg = sorted(w for w in wanted if w not in have)
+    print(f"[INFO] {out_path}: {len(chans)} channels, {len(progs)} programmes")
+    return len(chans), len(progs), no_epg
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 8.  MAIN
+# 9.  report.txt  (this is your "link test" – read it in the repo after each run)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def write_report(path, total, resolved, unmatched, dead, epg_stats):
+    n_chan, n_prog, no_epg = epg_stats
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    out = [f"IPTV build report — {now}", "",
+           f"Channels in my_channels : {total}",
+           f"Matched to a stream     : {len(resolved)}",
+           f"No stream found         : {len(unmatched)}",
+           f"EPG                     : {n_chan} channels, {n_prog} programmes", "",
+           "SOURCES"]
+    out += [f"  [{k}] {s}  {u}" for k, u, s in SOURCE_LOG]
+    out += ["", "CHANNELS WITH NO STREAM (fix the id/name, or add the stream to local_streams.m3u)"]
+    out += [f"  - {n}" for n in unmatched] or ["  none"]
+    if CHECK_STREAMS:
+        out += ["", "STREAMS THAT DID NOT RESPOND FROM GITHUB'S SERVERS (informational only)"]
+        out += [f"  - {n}: {r}  {u}" for n, u, r in dead] or ["  none"]
+    out += ["", "CHANNELS WITH NO CURRENT GUIDE DATA"]
+    out += [f"  - {i}" for i in no_epg] or ["  none"]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out) + "\n")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 10.  MAIN
 # ─────────────────────────────────────────────────────────────────────────────
 
 def main():
-    playlist_only = "--playlist-only" in sys.argv
-    all_m3u_sources = M3U_SOURCES + M3U8_LIVE_SOURCES
-    channels_file = find_channels_file()
+    channels = load_my_channels(MY_CHANNELS_FILE)
+    id_map, name_map = build_lookup()
+    resolved, unmatched = resolve(channels, id_map, name_map)
 
-    print("=" * 60)
-    print(f"Step 1 – Loading {channels_file}" + ("   [playlist-only mode]" if playlist_only else ""))
-    print("=" * 60)
-    channels = load_my_channels(channels_file)
-    alt_ids  = load_alt_ids(channels_file)
+    if not channels or len(resolved) < len(channels) * MIN_MATCH_RATIO:
+        print(f"[ERROR] only {len(resolved)}/{len(channels)} channels matched — "
+              "sources look broken. Keeping the previous playlist and EPG.")
+        sys.exit(1)
 
-    print("\n" + "=" * 60)
-    print("Step 2 – Building stream lookup from M3U sources")
-    print("=" * 60)
-    name_lookup, id_lookup = build_stream_lookup(all_m3u_sources)
-    alt_lookup = build_alt_lookup(ALT_SOURCE) if alt_ids else {}
-    live_events = build_live_events(LIVE_EVENTS_SOURCE) if LIVE_EVENTS_SOURCE else []
-
-    # Safety net: if the alternates source is down, fail the run instead of
-    # publishing a playlist with the alternates silently missing.
-    if alt_ids and not alt_lookup:
-        sys.exit("[ERROR] Alternates source returned nothing; leaving existing files untouched.")
-
-    print("\n" + "=" * 60)
-    print("Step 3 – Writing playlist.m3u (permanent + alternates + live events)")
-    print("=" * 60)
-    written_ids = write_playlist(
-        channels, name_lookup, id_lookup, PASSTHROUGH_SOURCES, OUTPUT_PLAYLIST,
-        alt_ids, alt_lookup, live_events,
-    )
-
-    if playlist_only:
-        print("\n[INFO] Playlist-only mode: epg.xml left unchanged.")
-    else:
-        print("\n" + "=" * 60)
-        print("Step 4 – Writing epg.xml")
-        print("=" * 60)
-        write_epg(channels, XML_SOURCES, OUTPUT_EPG, extra_ids=[t for t in alt_ids if t in written_ids])
-
-    print("\n" + "=" * 60)
-    print("Done!  Files written:")
-    print(f"  • {OUTPUT_PLAYLIST}")
-    if not playlist_only:
-        print(f"  • {OUTPUT_EPG}")
-    print("=" * 60)
+    dead = check_all(resolved) if CHECK_STREAMS else []
+    write_playlist(resolved, OUTPUT_PLAYLIST)
+    epg_stats = write_epg(channels, OUTPUT_EPG)
+    write_report(OUTPUT_REPORT, len(channels), resolved, unmatched, dead, epg_stats)
+    print("[DONE] playlist.m3u, epg.xml, report.txt written")
 
 
 if __name__ == "__main__":
