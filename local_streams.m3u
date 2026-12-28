@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="ESPN.HD.us2.alt" tvg-name="ESPN HD" tvg-logo="http://dtil.tmsimg.com/assets/s32645_ll_h15_ab.png?w=360&h=270" group-title="TV",ESPN (Alt)
+http://41.205.93.154/ESPN/tracks-v1a1/mono.m3u8
+#EXTINF:-1 tvg-id="NFL.Network.HD.us2.alt" tvg-name="NFL Network HD" tvg-logo="http://dtil.tmsimg.com/assets/s45399_ll_h15_aa.png?w=360&h=270" group-title="TV",NFL Network (Alt)
+http://23.237.104.106:8080/USA_NFL_NETWORK/tracks-v1a1/mono.m3u8
