@@ -1,9 +1,9 @@
-IPTV build report — 2026-12-28 05:26 UTC
+IPTV build report — 2026-12-28 16:09 UTC
 
 Channels in my_channels : 159
 Matched to a stream     : 142
 No stream found         : 17
-EPG                     : 148 channels, 12338 programmes
+EPG                     : 148 channels, 11569 programmes
 
 SOURCES
   [M3U (local)] OK  local_streams.m3u
