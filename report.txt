@@ -1,9 +1,9 @@
-IPTV build report — 2026-12-28 16:09 UTC
+IPTV build report — 2026-12-29 05:11 UTC
 
 Channels in my_channels : 159
-Matched to a stream     : 142
-No stream found         : 17
-EPG                     : 148 channels, 11569 programmes
+Matched to a stream     : 125
+No stream found         : 34
+EPG                     : 150 channels, 12310 programmes
 
 SOURCES
   [M3U (local)] OK  local_streams.m3u
@@ -24,51 +24,50 @@ SOURCES
   [EPG] OK  https://raw.githubusercontent.com/onlyme-creator/myt1/refs/heads/main/shrunk_epg.xml
 
 CHANNELS WITH NO STREAM (fix the id/name, or add the stream to local_streams.m3u)
+  - A&E TV
   - Aspire
+  - BET
   - CBS
+  - Cinemax
+  - Disney XD
   - Freeform TV
   - getTV
+  - Grit TV
   - Hallmark Family
   - Hallmark Mystery
   - HBO
+  - HBO 2
+  - HBO Comedy
   - HBO Zone
   - ITV1
   - Lifetime
+  - MLB Network
+  - MSNBC
   - NHL Network
   - Pop TV
+  - Showtime
+  - Showtime Extreme
   - Smithsonian Channel
   - Sony Movie Channel
   - Starz Encore Classic
   - TSN1
+  - TV Land
+  - TV One
   - MacGyver
+  - Antenna TV
+  - CBS 6 Richmond
+  - 12 On Your Side Richmond
+  - MSNBC
 
 STREAMS THAT DID NOT RESPOND FROM GITHUB'S SERVERS (informational only)
-  - A&E TV: ConnectTimeout  http://23.239.31.26:8989/aande/index.m3u8
-  - BET: ConnectionError  https://avro.to:443/play/meV7AsM0-WeLaHcukRw5lZaQGCPTneA1MO4hLbwgIpvCoYjBVU8b83s5he0_4tUW/m3u8
+  - AMC: HTTP 404  https://tvsen6.aynaott.com/sdgavberybaebyA/index.m3u8
   - CBS Sports Network: HTTP 403  https://cache0.wonvt.st/live/1ht5wwv045ffdr1yt1h5m/master.m3u8
-  - Cinemax: HTTP 404  http://23.237.104.106:8080/USA_CINEMAX/tracks-v1a1/mono.m3u8
   - CNN: HTTP 403  https://p3.usnlive.com/stream/cnn.m3u8
-  - Disney XD: HTTP 404  http://23.237.104.106:8080/USA_DISNEY_XD/tracks-v1a1/mono.m3u8
   - ESPN News: HTTP 403  https://cache0.wonvt.st/live/1dsqkhk11imr810f285zy/master.m3u8
-  - Fox: ConnectTimeout  http://stream.cammonitorplus.net/1752/tracks-v1a1/mono.m3u8
-  - Grit TV: HTTP 401  http://s.rocketdns.info:8080/live/monstercable/Dq6jjknxCr/40583.m3u8
-  - HBO 2: HTTP 404  http://23.237.104.106:8080/USA_HBO2/tracks-v1a1/mono.m3u8
-  - HBO Comedy: HTTP 404  http://23.237.104.106:8080/USA_HBO_COMEDY/tracks-v1a1/mono.m3u8
-  - Investigation Discovery: ConnectionError  https://avro.to:443/play/meV7AsM0-WeLaHcukRw5lZaQGCPTneA1MO4hLbwgIpsir_S5ZU32WyMothKzwEQP/m3u8
-  - MSNBC: HTTP 404  http://40.160.24.53/MSNBC/index.m3u8
   - NBC: HTTP 403  https://cache0.wonvt.st/live/0vbsvzw1x1ldxx1921sbe/master.m3u8
-  - Showtime: HTTP 404  http://23.237.104.106:8080/USA_SHOWTIME/tracks-v1a1/mono.m3u8
-  - Showtime Extreme: HTTP 401  http://s.rocketdns.info:8080/live/monstercable/Dq6jjknxCr/648984.m3u8
-  - TV Land: HTTP 401  http://s.rocketdns.info:8080/live/monstercable/Dq6jjknxCr/614330.m3u8
-  - TV One: HTTP 401  http://s.rocketdns.info:8080/live/monstercable/Dq6jjknxCr/21897.m3u8
-  - Antenna TV: ConnectionError  https://avro.to:443/play/meV7AsM0-WeLaHcukRw5lZaQGCPTneA1MO4hLbwgIpvhTLEiLdkh7DWwfqfV4taf/m3u8
-  - CBS 6 Richmond: HTTP 404  https://aegis-cloudfront-1.tubi.video/d8fc1d6c-fd55-45c8-973b-b7327ee1a6e0/playlist.m3u8
-  - 12 On Your Side Richmond: HTTP 401  http://kstv.us:8080/live/Kh2fHxR0c8/3333726709/15905.m3u8
-  - MSNBC: HTTP 404  http://40.160.24.53/MSNBC/index.m3u8
+  - TLC: HTTP 404  https://tvsen6.aynaott.com/tlc_hdASETfbseht/index.m3u8
 
 CHANNELS WITH NO CURRENT GUIDE DATA
-  - 62e9186f8b685d000773cf58
-  - 65e977a618036500082ec972
   - 66f6b6baac1a1890ef197a4b
   - 68503d585965a2fd49fc2f0b
   - CBS (WTVR) Richmond, VA HD.us
