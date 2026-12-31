@@ -1,9 +1,9 @@
-IPTV build report — 2026-12-30 13:59 UTC
+IPTV build report — 2026-12-31 14:14 UTC
 
 Channels in my_channels : 159
-Matched to a stream     : 124
-No stream found         : 35
-EPG                     : 146 channels, 11919 programmes
+Matched to a stream     : 125
+No stream found         : 34
+EPG                     : 146 channels, 11823 programmes
 
 SOURCES
   [M3U (local)] OK  local_streams.m3u
@@ -31,7 +31,6 @@ CHANNELS WITH NO STREAM (fix the id/name, or add the stream to local_streams.m3u
   - Cinemax
   - Disney XD
   - Freeform TV
-  - getTV
   - Grit TV
   - Hallmark Family
   - Hallmark Mystery
